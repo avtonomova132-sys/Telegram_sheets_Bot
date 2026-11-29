@@ -7,6 +7,7 @@ const {
   generateWeeklyReport,
   generateCheckReport,
   runDailyHostDiffCheck,
+  getHostDiffLastRunDate,
   getWeeklyAnnounceLastSentDate,
   markWeeklyAnnounceSent,
   chunkMessage,
@@ -41,6 +42,7 @@ const {
   checkForNewPrograms,
   getProgramsWatchLastRunDate,
   markProgramsWatchChecked,
+  programsWatchStatus,
 } = require('./programsWatch');
 const nomenclature = require('./nomenclature');
 const fbo = require('./fbo');
@@ -1846,8 +1848,14 @@ async function checkAndRunProgramsWatch() {
     markProgramsWatchChecked(today);
   } catch (err) {
     console.error('[programs-watch] ошибка суточной проверки:', err.message);
+    // Silent failure used to be invisible (Table update stopped coming): now one line a day.
+    if (programsWatchErrorDay !== today) {
+      programsWatchErrorDay = today;
+      notifyElena(`⚠️ Проверка вкладки «2026 Programs» (сообщения «Table update») не сработала: ${err.message}. Повторю через 5 минут; это сообщение — раз в сутки.`);
+    }
   }
 }
+let programsWatchErrorDay = null;
 
 cron.schedule('*/5 * * * *', checkAndRunProgramsWatch);
 
@@ -2361,8 +2369,14 @@ async function runPeriodicHostDiffCheck() {
     await runDiffCheck(myChatId, { updateLastRunDate: true, announceNoChange: false });
   } catch (err) {
     console.error('[host-diff] ошибка периодической проверки:', err.message);
+    const day = baliDateString();
+    if (hostDiffErrorDay !== day) {
+      hostDiffErrorDay = day;
+      notifyElena(`⚠️ Проверка расписания на «Новый эфир» не сработала: ${err.message}. Повторю через 3 часа; это сообщение — раз в сутки.`);
+    }
   }
 }
+let hostDiffErrorDay = null;
 
 if (myChatId) {
   cron.schedule(buildIntervalCronExpression(HOST_DIFF_CHECK_INTERVAL_MINUTES), runPeriodicHostDiffCheck);
@@ -2443,6 +2457,40 @@ setTimeout(async () => {
 cron.schedule('*/5 * * * *', () => {
   cardButtons.deferredAnnounceTick(bot).catch((err) => console.error('[deferred-announce]', err.message));
 });
+
+// Разовое (2026-11-30): проверка по просьбе Елены — что бот сам знает про хостов и про сообщения «Table update»
+// (ничего не отправляется в группу). Дарья (@Darya_Marchenko9) не хост — если она в списке, убирается.
+setTimeout(async () => {
+  try {
+    if (!myChatId || !cardButtons.claimOneShot('audit-hosts-programs-2026-11-30')) return;
+    const hs = require('./hostsStore').hosts;
+    const dasha = hs.entries().find((h) => String(h.username || h.tag || '').replace(/^@/, '').toLowerCase() === 'darya_marchenko9');
+    const removed = dasha ? hs.remove('Darya_Marchenko9') : null;
+    const all = hs.entries();
+    const active = all.filter((h) => hs.statusOf(h) === 'active');
+    const stamp = (ms) => (ms >= Date.UTC(2090, 0, 1) ? 'бессрочно' : new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 10));
+    const paused = all.filter((h) => hs.statusOf(h) === 'paused').map((h) => `${h.tag || h.username} (${h.pause ? `до ${stamp(h.pause.until)}` : 'пауза'})`);
+    const hold = all.filter((h) => hs.statusOf(h) === 'hold').map((h) => h.tag || h.username);
+    const lines = [
+      '🔎 Проверка по вашей просьбе (30.11)',
+      `1) Хосты: активных ${active.length}${paused.length ? `; на паузе: ${paused.join(', ')}` : '; на паузе: нет'}${hold.length ? `; на уточнении: ${hold.join(', ')}` : ''}. Дарья (@Darya_Marchenko9): ${dasha ? (removed && removed.ok ? 'была в списке — убрана' : 'была в списке, убрать не удалось') : 'в списке нет'}.`,
+      `   Активные: ${active.map((h) => h.tag || h.username).join(' ')}`,
+    ];
+    try {
+      const w = await programsWatchStatus();
+      const rules = require('./programRules').read();
+      lines.push(
+        `2) «Table update»: последняя суточная проверка — ${w.lastRunDate || 'ни разу'}; в снимке строк ${w.snapshotRows == null ? '—' : w.snapshotRows}, на вкладке «2026 Programs» сейчас ${w.liveRows}; новых строк, о которых бот ещё не сообщил: ${w.fresh.length}${w.fresh.length ? ` — ${w.fresh.slice(0, 6).map((p) => `${p.name} (стр. ${p.sheetRow}, ${p.status === 'needed' ? 'хосты нужны' : p.status === 'excluded' ? 'исключена' : 'нужно спросить'})`).join('; ')}` : ''}. Решения: «нужны» ${rules.needed.length}, «не нужны» ${rules.excluded.length}, ждут ответа ${Object.keys(rules.pending).length}.`
+      );
+    } catch (err) {
+      lines.push(`2) «Table update»: не удалось прочитать вкладку «2026 Programs»: ${err.message} — это и есть причина тишины.`);
+    }
+    lines.push(`3) «Новый эфир» (проверка раз в 3 часа): последний успешный запуск — ${getHostDiffLastRunDate() || 'ни разу'}.`);
+    await bot.sendMessage(Number(myChatId), lines.join('\n'));
+  } catch (err) {
+    console.error('[audit-2026-11-30] ошибка:', err.message);
+  }
+}, 40 * 1000);
 
 // Разовое (2026-11-22): воскресный Анонс на 23–29.11 нашёл 0 свободных эфиров — превью сообщения «все эфиры закрыты» для группы.
 // Дальше то же самое делается каждое воскресенье само (cardButtons.js: createCoveredPreview).

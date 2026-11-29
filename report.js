@@ -51,6 +51,13 @@ function loadCommunityTags() {
 // file (no Telegram username) — "@" still goes in front of those for a
 // visually consistent list, even though a name with a space in it can
 // never actually be a clickable Telegram mention.
+// The card button «Open the sheet» must open the session's tab AND its row (not just the top of the tab):
+// `<tab link>&range=A<row>` — the same form the Tuesday summary uses (cardButtons.js: eventLink).
+function sessionRowLink(e) {
+  if (!e || !e.tabUrl) return null;
+  return e.row ? `${e.tabUrl}&range=A${e.row}` : e.tabUrl;
+}
+
 function formatCommunityTag(tag) {
   return tag.startsWith('@') ? tag : `@${tag}`;
 }
@@ -1446,7 +1453,7 @@ function buildWeekCardParts(events, range, { restOfWeek = false, tags = [] } = {
   const cards = open.map((e, i) => ({
     titleLine: `${keycapNumber(i + 1)} <b>${escapeHtml(e.tabName)}</b>`,
     dateLine: weekCardDateLine(e),
-    tabUrl: e.tabUrl || null,
+    tabUrl: sessionRowLink(e), // the button link (tab + row); the identity key stays in `event.tabUrl`
     label: sessionLabel(e.title), // session name, kept for the "all covered" messages
     when: sundayButtonWhen(e),
     // Identifies the sheet row again later (cardButtons.js: syncCardsWithSheet).
@@ -2198,6 +2205,7 @@ module.exports = {
   getWeeklyAnnounceLastSentDate,
   markWeeklyAnnounceSent,
   buildWeeklyMessage,
+  sessionRowLink,
   buildWeekCardParts,
   buildHostReminderMessage,
   buildHostReminderKeyboard,

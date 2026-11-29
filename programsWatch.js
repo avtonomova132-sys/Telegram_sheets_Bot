@@ -193,7 +193,23 @@ async function checkForNewPrograms() {
   });
 }
 
+// READ-ONLY look at the daily check: when it last ran, what it has in its snapshot, what is on the tab now and
+// which rows are NOT in the snapshot yet (they would be announced at the next run). Writes nothing.
+async function programsWatchStatus() {
+  const state = readState();
+  const { programs } = await fetchProgramRows();
+  const prev = state.rows || null;
+  const fresh = prev ? programs.filter((p) => !prev[p.sheetRow]) : [];
+  return {
+    lastRunDate: state.lastRunDate || null,
+    snapshotRows: prev ? Object.keys(prev).length : null,
+    liveRows: programs.length,
+    fresh: fresh.map((p) => ({ sheetRow: p.sheetRow, name: p.name, dates: p.dates, status: programHostStatus(p) })),
+  };
+}
+
 module.exports = {
+  programsWatchStatus,
   programHostStatus,
   programKeyboard,
   ASK_NASTYA,

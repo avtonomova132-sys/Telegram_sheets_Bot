@@ -34,7 +34,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { tagFollowUps, mainTags, escapeHtml, formatCommunityTag, getNextWeekRange, collectWeekEvents, buildWeekCardParts, isPastAzStart, describeDoubt, formatRange24h, formatRange12h, formatMonthDayEn, formatMonthDayRu, mskDate, programLine, setReservationLookup, sessionLabel, sundayButtonWhen, weekCardDateLine } = require('./report');
+const { tagFollowUps, mainTags, escapeHtml, formatCommunityTag, getNextWeekRange, collectWeekEvents, buildWeekCardParts, isPastAzStart, describeDoubt, formatRange24h, formatRange12h, formatMonthDayEn, formatMonthDayRu, mskDate, programLine, setReservationLookup, sessionLabel, sundayButtonWhen, weekCardDateLine, sessionRowLink } = require('./report');
 
 // Telegram allows roughly 20 messages/minute into one group — a week is
 // ~25 cards, so group sends are paced ~3.2s apart (a burst gets HTTP 429).
@@ -186,6 +186,7 @@ function cardText(record) {
     lines.push(`👤 <b>Host / Хост:</b> ${escapeHtml(record.hosted.name)}`);
   } else if (record.reservedBy) {
     lines.push(`⏳ <b>Reserved by / Зарезервировал(а):</b> ${escapeHtml(plainName(record.reservedBy))}`);
+    lines.push('✍️ Tap "Open the sheet" and type your name in the Host column / Нажмите «Открыть таблицу» и впишите своё имя в колонку Host');
   } else {
     const counter = refusalCounterBlock(record.refusers, record.candidateTags, record.countedExtras || []);
     // Blank line + a small bold header separates the volunteer-response
@@ -674,6 +675,18 @@ async function syncCardsWithSheet(bot) {
     const match = events.find(
       (e) => e.tabUrl === record.event.tabUrl && e.date.toISOString() === record.event.dateIso && e.azStartMin === record.event.azStartMin
     );
+    if (match && !match.hasHost && match.row && record.tabUrl && !/[?&#]range=/.test(record.tabUrl)) {
+      await runSerial(async () => {
+        const fresh = readJson({ messages: {} });
+        const rec = fresh.messages[key];
+        if (!rec || rec.hosted) return;
+        rec.tabUrl = eventLink(match);
+        fresh.messages[key] = rec;
+        writeJsonAtomic(fresh);
+        if (rec.reservedBy) await redrawViews(bot, fresh, key); // the button is only on reserved cards
+      });
+      continue;
+    }
     if (!match || !match.hasHost) continue;
 
     await runSerial(async () => {
@@ -822,8 +835,7 @@ function hostLanguage(entry) {
 // Link to the session's tab and, when the row is known, to its row — the same
 // tab link the "Open the sheet" button of the card uses.
 function eventLink(e) {
-  if (!e.tabUrl) return '';
-  return e.row ? `${e.tabUrl}&range=A${e.row}` : e.tabUrl;
+  return sessionRowLink(e) || '';
 }
 // The same link built for one cell (A1 notation, e.g. «R12») — used by the /helpers page, so there is
 // only one way of building a sheet link.
@@ -2432,7 +2444,7 @@ function urgentTexts(e, tags, { test = false, variant = null } = {}) {
   const card = {
     titleLine: `⏰ <b>${escapeHtml(e.tabName)}</b>`,
     dateLine: weekCardDateLine(e),
-    tabUrl: e.tabUrl || null,
+    tabUrl: sessionRowLink(e),
     when: sundayButtonWhen(e),
     event: { tabUrl: e.tabUrl || null, dateIso: e.date.toISOString(), azStartMin: e.azStartMin },
     label: label || '',
@@ -2708,6 +2720,17 @@ module.exports = {
   runTuesdayPreview,
   rebuildReminderPreview,
   reissueAnnouncePreview,
+  claimOneShot: (key) => {
+    let claimed = false;
+    updateScheduler((s) => {
+      s.oneShots = s.oneShots || {};
+      if (!s.oneShots[key]) {
+        s.oneShots[key] = Date.now();
+        claimed = true;
+      }
+    });
+    return claimed;
+  },
   isOneShotDone: (key) => Boolean(readJson({ messages: {}, batches: [] }).scheduler?.oneShots?.[key]),
   deferredAnnounceTick,
   coveredPreviewNow,
