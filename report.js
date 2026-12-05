@@ -53,9 +53,23 @@ function loadCommunityTags() {
 // never actually be a clickable Telegram mention.
 // The card button «Open the sheet» must open the session's tab AND its row (not just the top of the tab):
 // `<tab link>&range=A<row>` — the same form the Tuesday summary uses (cardButtons.js: eventLink).
+// Update 2026-12-05: the range is the session's HOST cell (column with the header «Host», e.g. J163), so the
+// host lands right where the name goes; without a known Host column it falls back to column A of the row.
+function colLetters(index) {
+  let n = index + 1;
+  let s = '';
+  while (n > 0) {
+    const m = (n - 1) % 26;
+    s = String.fromCharCode(65 + m) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
 function sessionRowLink(e) {
   if (!e || !e.tabUrl) return null;
-  return e.row ? `${e.tabUrl}&range=A${e.row}` : e.tabUrl;
+  if (!e.row) return e.tabUrl;
+  const col = Number.isInteger(e.hostCol) && e.hostCol >= 0 ? colLetters(e.hostCol) : 'A';
+  return `${e.tabUrl}&range=${col}${e.row}`;
 }
 
 function formatCommunityTag(tag) {
@@ -789,6 +803,7 @@ function parseTabEvents(tabName, rows, opts = {}) {
 
       const event = {
         row: r + 1, // sheet row of this session (1-based) — lets a link point straight at it
+        hostCol: seg.hostCol, // 0-based index of the «Host» column of this block (link → Host cell)
         tabName: seg.programLabel,
         title,
         host,

@@ -186,7 +186,7 @@ function cardText(record) {
     lines.push(`👤 <b>Host / Хост:</b> ${escapeHtml(record.hosted.name)}`);
   } else if (record.reservedBy) {
     lines.push(`⏳ <b>Reserved by / Зарезервировал(а):</b> ${escapeHtml(plainName(record.reservedBy))}`);
-    lines.push('✍️ Tap "Open the sheet" and type your name in the Host column / Нажмите «Открыть таблицу» и впишите своё имя в колонку Host');
+    lines.push('🙏 Thank you! Please write your name in the Host cell of the sheet / Спасибо! Впишите себя в ячейку Host в таблице');
   } else {
     const counter = refusalCounterBlock(record.refusers, record.candidateTags, record.countedExtras || []);
     // Blank line + a small bold header separates the volunteer-response
@@ -494,7 +494,7 @@ function applyHostAction(record, user, action) {
     }
     record.reservedBy = { id: user.id, username: user.username, first_name: user.first_name, last_name: user.last_name, language_code: user.language_code, at: Date.now() };
     record.refusers = (record.refusers || []).filter((r) => r.id !== user.id);
-    return { toast: 'Reserved for you. Tap "Open the sheet" and add yourself / Зарезервировано за вами. Нажмите «Открыть таблицу» и впишите себя 🙏', changed: true };
+    return { toast: 'Thank you! Please write your name in the Host cell of the sheet / Спасибо! Впишите себя в ячейку Host в таблице 🙏', changed: true };
   }
 
   if (action === 'pass') {
@@ -675,7 +675,7 @@ async function syncCardsWithSheet(bot) {
     const match = events.find(
       (e) => e.tabUrl === record.event.tabUrl && e.date.toISOString() === record.event.dateIso && e.azStartMin === record.event.azStartMin
     );
-    if (match && !match.hasHost && match.row && record.tabUrl && !/[?&#]range=/.test(record.tabUrl)) {
+    if (match && !match.hasHost && match.row && record.tabUrl && record.tabUrl !== eventLink(match)) {
       await runSerial(async () => {
         const fresh = readJson({ messages: {} });
         const rec = fresh.messages[key];
