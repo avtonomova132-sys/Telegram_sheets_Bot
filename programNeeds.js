@@ -75,6 +75,18 @@ function findTabFor(name, tabs) {
   return tabs.find((t) => rules.sameProgram(t.name, name)) || null;
 }
 
+// The teacher of a program waiting for an answer: saved with it, or (older records) read from its row.
+async function teacherOfPending(pending, id) {
+  if (pending.teacher) return pending.teacher;
+  try {
+    const { programs } = await fetchProgramRows();
+    const row = programs.find((p) => String(p.sheetRow) === String(id));
+    return row && rules.sameProgram(row.name, pending.name) ? row.teacher : '';
+  } catch {
+    return '';
+  }
+}
+
 // ---- кнопки под «Table update» ----
 async function onCallback(bot, query) {
   const m = String(query.data || '').match(/^prg:(need|no):(.+)$/);
@@ -90,7 +102,9 @@ async function onCallback(bot, query) {
     await answer('Не нашла эту программу — используйте /program_need или /program_no «название»');
     return true;
   }
-  const res = action === 'no' ? rules.setExcluded(pending.name) : rules.setNeeded(pending.name);
+  const teacher = await teacherOfPending(pending, id);
+  const shown = teacher ? `${pending.name} (${teacher})` : pending.name;
+  const res = action === 'no' ? rules.setExcluded(pending.name, teacher) : rules.setNeeded(pending.name, teacher ? { teacher } : {});
   rules.update((s) => {
     delete s.pending[id];
   });
@@ -102,8 +116,8 @@ async function onCallback(bot, query) {
   await tell(
     bot,
     action === 'no'
-      ? `🚫 Хосты на «${escapeHtml(pending.name)}» не нужны: программа исключена из Анонса, напоминаний, сводок, «за 24 ч» и «Новый эфир». Отменить: /program_need ${escapeHtml(pending.name)}`
-      : `✅ Хосты на «${escapeHtml(pending.name)}» нужны. ${res && res.hadExcluded ? 'Программа убрана из исключённых. ' : ''}Если вкладки ещё нет, напомню; как только появится эфир без хоста — пришлю превью для группы.`
+      ? `🚫 Хосты на «${escapeHtml(shown)}» не нужны: программа исключена из Анонса, напоминаний, сводок, «за 24 ч» и «Новый эфир». Отменить: /program_need ${escapeHtml(pending.name)}${teacher && rules.isAciNumber(pending.name) ? ` ${escapeHtml(teacher)}` : ''}`
+      : `✅ Хосты на «${escapeHtml(shown)}» нужны. ${res && res.hadExcluded ? 'Программа убрана из исключённых. ' : ''}Если вкладки ещё нет, напомню; как только появится эфир без хоста — пришлю превью для группы.`
   );
   if (action === 'need') await step(bot, Date.now(), { force: true }).catch((err) => console.error('[program-needs]', err.message));
   return true;
@@ -122,7 +136,9 @@ function programsText() {
   s.excluded.forEach((p) => lines.push(`• ${escapeHtml(p.name)} (с ${dayStr(p.at)})`));
   lines.push('', '<b>Хосты нужны (активные):</b>');
   if (s.needed.length === 0) lines.push('— пока нет');
-  s.needed.forEach((p) => lines.push(`• ${escapeHtml(p.name)} — ${p.tab ? `вкладка есть (${escapeHtml(p.tab.name)})` : 'вкладки ещё нет'}`));
+  s.needed.forEach((p) =>
+    lines.push(`• ${escapeHtml(p.name)}${p.teacher ? ` (${escapeHtml(p.teacher)})` : ''} — ${p.tab ? `вкладка есть (${escapeHtml(p.tab.name)})` : p.covered ? `эфиры уже во вкладке «${escapeHtml(p.covered.tab)}»` : 'вкладки ещё нет'}`)
+  );
   const pend = Object.values(s.pending);
   if (pend.length > 0) {
     lines.push('', '<b>Ждут ответа Насти:</b>');
@@ -148,13 +164,18 @@ async function handleCommand(bot, msg, command, arg = '') {
     return null;
   }
   if (!name) return tell(bot, `Формат: /${command} «название программы»`);
+  // «ACI 9 Lowenhaupt» → program «ACI 9», teacher «Lowenhaupt»
+  const aci = name.match(/^(aci\s*\d{1,2})\s+(?:with\s+)?(.+)$/i);
+  const progName = aci ? aci[1] : name;
+  const progTeacher = aci ? aci[2] : '';
   if (command === 'program_no') {
-    const r = rules.setExcluded(name);
+    if (rules.isAciNumber(progName) && !progTeacher) return tell(bot, `«${escapeHtml(name)}» ведут разные преподаватели. Напишите с фамилией: /program_no ${escapeHtml(name)} Фамилия`);
+    const r = rules.setExcluded(progName, progTeacher);
     if (!r.ok) return tell(bot, 'Название слишком короткое.');
     return tell(bot, `🚫 «${escapeHtml(r.name)}» — хосты не нужны. Исключена из Анонса, напоминаний, сводок, «за 24 ч», «Новый эфир» и счётчика. Вернуть: /program_need ${escapeHtml(r.name)}`);
   }
   if (command === 'program_need') {
-    const r = rules.setNeeded(name);
+    const r = rules.setNeeded(progName, progTeacher ? { teacher: progTeacher } : {});
     if (!r.ok) return tell(bot, 'Название слишком короткое.');
     await tell(bot, `✅ «${escapeHtml(r.name)}» — хосты нужны.${r.hadExcluded ? ' Убрана из исключённых.' : ''}`);
     return step(bot, Date.now(), { force: true }).catch((err) => console.error('[program-needs]', err.message));
@@ -163,7 +184,30 @@ async function handleCommand(bot, msg, command, arg = '') {
 
 // ---- суточный шаг для программ «хосты нужны» ----
 const stepState = { lastDate: null };
+
+// Elena (2026-12-10): the answer «ACI 9 — нужны», saved without a teacher, is about Tim's course.
+function bindSavedAci9ToTim() {
+  const unbound = (p) => p.norm === 'aci 9' && !p.teacher;
+  if (!rules.read().needed.some(unbound)) return;
+  rules.update((s) => {
+    s.needed.filter(unbound).forEach((p) => {
+      p.teacher = 'Timothy Lowenhaupt';
+    });
+  });
+}
+
+// Are there sessions of this program (name + teacher) already in a whitelisted tab?
+// → { tab } · null (no) · 'unknown' (some tabs did not load, so it cannot be said).
+async function coveredByWhitelist(p, now) {
+  const range = { start: new Date(now - 120 * DAY_MS), end: new Date(now + 365 * DAY_MS) };
+  const collected = await collectWeekEvents(range);
+  const hit = collected.events.find((e) => rules.matchesSession(p.name, p.teacher, e.title, e.tabName));
+  if (hit) return { tab: String(hit.sheetTab || hit.tabName || '').trim() };
+  return collected.failedTabs.length > 0 ? 'unknown' : null;
+}
+
 async function step(bot, now = Date.now(), { force = false } = {}) {
+  bindSavedAci9ToTim();
   const needed = rules.read().needed;
   if (needed.length === 0) return;
   if (!force) {
@@ -183,6 +227,22 @@ async function step(bot, now = Date.now(), { force = false } = {}) {
   const config = loadConfig();
 
   for (const p of needed) {
+    // 0) эфиры программы уже лежат во вкладке из белого списка → отдельной вкладки не ждём и не напоминаем
+    //    никогда (Анонс видит их сам).
+    if (!p.tab && p.covered) continue;
+    if (!p.tab && p.teacher) {
+      const covered = await coveredByWhitelist(p, now);
+      if (covered === 'unknown') continue;
+      if (covered) {
+        rules.update((s) => {
+          const r = s.needed.find((x) => x.norm === p.norm && x.teacher === p.teacher);
+          if (r) r.covered = { tab: covered.tab, at: now };
+        });
+        if (force) await tell(bot, `📑 Эфиры «${escapeHtml(p.name)}» (${escapeHtml(p.teacher)}) уже есть во вкладке «${escapeHtml(covered.tab)}» — про отдельную вкладку напоминать не буду.`);
+        continue;
+      }
+    }
+
     // 1) вкладка
     let tab = p.tab || null;
     if (!tab) {

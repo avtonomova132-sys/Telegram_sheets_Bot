@@ -498,6 +498,47 @@ function parseDataCellDate(text, baseYear) {
 
 // Returns minutes-since-midnight, tolerant of "06:30", "7:30 AM" and
 // "14 May, 16:30" (date prefix is simply ignored by the regex).
+// A whole session time in ONE cell: «8 Dec, 04:00 AM - 06:00 AM» (the ACI 9 block of Tim's tab, Dec 2026)
+// instead of start / «-» / end in three cells. The cell carries its own ARIZONA date.
+const ONE_CELL_AZ_RE = /^\s*(\d{1,2})\s+([A-Za-z]{3,9})\.?,?\s+(\d{1,2}:\d{2}\s*(?:[AaPp][Mm])?)\s*[-–—]\s*(\d{1,2}:\d{2}\s*(?:[AaPp][Mm])?)\s*$/;
+const ONE_CELL_MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const CANCELLED_TITLE_RE = /^\s*cancell?ed\s*$/i;
+
+// → { start, end, date } or null. The year is the one that puts the date closest to `nearDate`
+// (the row's Data cell), so a New Year's night does not jump a year.
+function parseOneCellAz(text, nearDate) {
+  const m = String(text || '').match(ONE_CELL_AZ_RE);
+  if (!m) return null;
+  const month = ONE_CELL_MONTHS.indexOf(m[2].slice(0, 3).toLowerCase());
+  const start = parseTimeToMinutes(m[3]);
+  const end = parseTimeToMinutes(m[4]);
+  if (month < 0 || start === null || end === null) return null;
+  const ref = nearDate || new Date();
+  let date = null;
+  for (const y of [ref.getUTCFullYear() - 1, ref.getUTCFullYear(), ref.getUTCFullYear() + 1]) {
+    const d = new Date(Date.UTC(y, month, Number(m[1])));
+    if (!date || Math.abs(d - ref) < Math.abs(date - ref)) date = d;
+  }
+  return { start, end, date };
+}
+
+// The block of such rows has its own title in two cells («ACI 9:» | «The Ethical Life with …») which the
+// program-label detection does not see (it would keep the label of the previous program on the tab).
+function blockTitleAbove(rows, headerRowIndex) {
+  for (let k = headerRowIndex - 1; k >= 0 && k >= headerRowIndex - 12; k--) {
+    const cells = (rows[k] || []).map((c) => String(c || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+    const i = cells.findIndex((c) => /^ACI\s*\d+\s*:$/i.test(c));
+    if (i >= 0 && cells[i + 1]) return `${cells[i]} ${cells[i + 1]}`.replace(/\s*\([^)]*\d{4}\s*\)\s*$/, '').trim();
+  }
+  return null;
+}
+
+// Inna Ivanina & Bill McMichael: never our hosts — by surname, by both first names, and by their own tab,
+// so a row of theirs that says only «ACI 9» is excluded too.
+const INNA_BILL_RE = /ivanina|mcmichael|\binna\b[^\n]{0,12}\bbill\b|\bbill\b[^\n]{0,12}\binna\b/i;
+const INNA_BILL_GID = '1370395210';
+const isInnaBillTab = (tabName, gid) => String(gid || '') === INNA_BILL_GID || INNA_BILL_RE.test(String(tabName || ''));
+
 function parseTimeToMinutes(text) {
   if (!text) return null;
   const m = text.match(/(\d{1,2}):(\d{2})\s*([AaPp][Mm])?/);
@@ -639,6 +680,7 @@ function isExcludedProgramEvent(title, tabName = '') {
   }
 
   if (EXCLUDED_ALWAYS_BY_TITLE_OR_LABEL.some((m) => t.includes(m) || l.includes(m))) return true;
+  if (INNA_BILL_RE.test(t) || INNA_BILL_RE.test(l)) return true;
 
   if (PRAMANA_TITLE_MARKERS.some((m) => t.includes(m))) return true;
   if (l.includes('pramana') && !hasOwnProgramName) return true;
@@ -724,8 +766,15 @@ function parseTabEvents(tabName, rows, opts = {}) {
       let title = stripTitleNote(normalize(row[seg.titleCol]));
       if (!title) title = fallbackTitle(row, seg);
       const rawHost = normalize(row[seg.hostCol]);
-      const azStartMin = parseTimeToMinutes(row[seg.azCol]);
-      const azEndMin = parseTimeToMinutes(row[seg.azEndCol]);
+      let azStartMin = parseTimeToMinutes(row[seg.azCol]);
+      let azEndMin = parseTimeToMinutes(row[seg.azEndCol]);
+      // Start and end in one cell (only when there is no end-time cell): everything else is read as before.
+      const timeCell = String(row[seg.azCol] || '').replace(/\s+/g, ' ').trim();
+      const oneCell = azEndMin === null ? parseOneCellAz(timeCell, null) : null;
+      if (oneCell) {
+        azStartMin = oneCell.start;
+        azEndMin = oneCell.end;
+      }
 
       // A real, already-scheduled slot can have its topic/host cells blank
       // (topic not decided yet, or nobody's signed up as host — it should
@@ -754,19 +803,25 @@ function parseTabEvents(tabName, rows, opts = {}) {
         date = lastKnownDate;
         if (dateCell) doubts.push({ code: 'date-unreadable', note: `ячейку даты «${dateCell}» не удалось прочитать — взял дату предыдущей строки (${formatDDMM(date)})` });
       }
+      // For a one-cell row the Arizona date written in that cell wins over the Data column (for night
+      // sessions Data holds the next day).
+      if (oneCell) date = parseOneCellAz(timeCell, date || lastKnownDate).date;
       if (!date || azStartMin === null || azEndMin === null) continue;
+      if (oneCell && CANCELLED_TITLE_RE.test(title)) continue;
+      if (isInnaBillTab(tabName, opts.gid)) continue;
+      const programLabel = (oneCell && blockTitleAbove(rows, seg.headerRowIndex)) || seg.programLabel;
       // PERMANENT RULES (Elena, 2026-11-08): (1) a row whose whole title is «Break» / «Long Break»
       // (any case, whole title only — never a substring of a longer name) is a pause, not a
       // broadcast: no host needed, never an event anywhere. (2) A row whose start time equals its
       // end time is not a broadcast either.
       if (BREAK_TITLE_RE.test(title)) continue;
       if (azStartMin === azEndMin) continue;
-      if (isExcludedProgramEvent(title, seg.programLabel)) continue;
+      if (isExcludedProgramEvent(title, programLabel)) continue;
       // PERMANENT (Elena, 2026-11-08, Nastya answered): «Rebroadcast» anywhere in the title (any
       // case) — Elena picks hosts for re-broadcasts herself, so they never reach the Announce,
       // reminders, summaries, «24 h» or counters. The /helpers page (opts.withRoles) still shows them.
       if (!opts.withRoles && REBROADCAST_TITLE_RE.test(title)) {
-        tempExcluded.push({ title, tabName: seg.programLabel, date });
+        tempExcluded.push({ title, tabName: programLabel, date });
         continue;
       }
       // PERMANENT (Elena, 2026-11-09): hosts are looked for ONLY in whitelisted tabs (programRules.js:
@@ -776,7 +831,7 @@ function parseTabEvents(tabName, rows, opts = {}) {
       // A card must carry the real session name: no title in the row (after cutting the note and
       // looking at the neighbouring cells) → not an Announce event; reported to Elena separately.
       if (!title && !opts.withRoles && !rowMarkedOff(row)) {
-        untitled.push({ tabName: seg.programLabel, sheetTab: tabName, row: r + 1, date, azStartMin, azEndMin, hasHost: rawHost.length > 0 });
+        untitled.push({ tabName: programLabel, sheetTab: tabName, row: r + 1, date, azStartMin, azEndMin, hasHost: rawHost.length > 0 });
         continue;
       }
 
@@ -804,7 +859,7 @@ function parseTabEvents(tabName, rows, opts = {}) {
       const event = {
         row: r + 1, // sheet row of this session (1-based) — lets a link point straight at it
         hostCol: seg.hostCol, // 0-based index of the «Host» column of this block (link → Host cell)
-        tabName: seg.programLabel,
+        tabName: programLabel,
         title,
         host,
         coHost,

@@ -124,6 +124,28 @@ function sameProgram(a, b) {
   return x.includes(y) || y.includes(x);
 }
 
+// «ACI 9» alone does not say WHOSE ACI 9 it is (Tim, Utpala, Inna & Bill each run one): a program with
+// such a name is identified together with its teacher's surname (Elena, 2026-12-10).
+const ACI_NUMBER_RE = /^aci\s*0?(\d{1,2})$/;
+const isAciNumber = (name) => ACI_NUMBER_RE.test(norm(name));
+const surname = (teacher) => {
+  const words = norm(teacher).replace(/[^a-zа-яё\s-]/g, ' ').split(/\s+/).filter(Boolean);
+  return words.length ? words[words.length - 1] : '';
+};
+const teacherCompatible = (a, b) => !surname(a) || !surname(b) || surname(a) === surname(b);
+// Is the saved entry `p` about this program of this teacher?
+const sameEntry = (p, name, teacher) => sameProgram(p.name, name) && teacherCompatible(p.teacher, teacher);
+
+// Is a sheet session (title / program label) a session of program `name` led by `teacher`?
+function matchesSession(name, teacher, title, label = '') {
+  const text = norm(`${title} ${label}`);
+  const n = norm(name);
+  const m = n.match(ACI_NUMBER_RE);
+  const byName = m ? new RegExp(`\\baci\\s*0?${m[1]}(?!\\d)`).test(text) : n.length >= MIN_MATCH_LEN && text.includes(n);
+  const s = surname(teacher);
+  return byName && (!s || text.includes(s));
+}
+
 // For report.js: is this event (title / program label) of a program Elena said needs no hosts?
 function isExcludedByRules(title, label = '') {
   const list = read().excluded;
@@ -133,18 +155,25 @@ function isExcludedByRules(title, label = '') {
   // ACI with Ven. Utpala is never excluded by a short «ACI N» decision made for Inna & Bill's
   // program (Elena, 2026-11-09: «ACI 9 - Class 5 with Ven Utpala» must stay in the Announce).
   if (t.includes('utpala') || l.includes('utpala')) return false;
-  return list.some((p) => (t.length > 0 && t.includes(p.norm)) || (l.length > 0 && (l.includes(p.norm) || (l.length >= MIN_MATCH_LEN && p.norm.includes(l)))));
+  return list.some((p) => {
+    // A bare «ACI N» never excludes by the number alone: it needs the teacher's surname in the session.
+    if (ACI_NUMBER_RE.test(p.norm)) return Boolean(surname(p.teacher)) && matchesSession(p.name, p.teacher, title, label);
+    return (t.length > 0 && t.includes(p.norm)) || (l.length > 0 && (l.includes(p.norm) || (l.length >= MIN_MATCH_LEN && p.norm.includes(l))));
+  });
 }
 
-const findExcluded = (name) => read().excluded.find((p) => sameProgram(p.name, name)) || null;
-const findNeeded = (name) => read().needed.find((p) => sameProgram(p.name, name)) || null;
+// For an «ACI N» name the saved teacher must be the same one; for other names a missing teacher is fine.
+const findIn = (list, name, teacher) =>
+  list.find((p) => sameProgram(p.name, name) && (isAciNumber(p.name) ? Boolean(surname(p.teacher)) && surname(p.teacher) === surname(teacher) : teacherCompatible(p.teacher, teacher))) || null;
+const findExcluded = (name, teacher) => findIn(read().excluded, name, teacher);
+const findNeeded = (name, teacher) => findIn(read().needed, name, teacher);
 
-function setExcluded(name) {
+function setExcluded(name, teacher = '') {
   const clean = String(name || '').replace(/\s+/g, ' ').trim();
   if (norm(clean).length < 3) return { ok: false };
   return update((s) => {
-    s.needed = s.needed.filter((p) => !sameProgram(p.name, clean));
-    if (!s.excluded.some((p) => p.norm === norm(clean))) s.excluded.push({ name: clean, norm: norm(clean), at: Date.now() });
+    s.needed = s.needed.filter((p) => !sameEntry(p, clean, teacher));
+    if (!s.excluded.some((p) => p.norm === norm(clean) && surname(p.teacher) === surname(teacher))) s.excluded.push({ name: clean, norm: norm(clean), teacher: teacher || null, at: Date.now() });
     return { ok: true, name: clean };
   });
 }
@@ -153,12 +182,15 @@ function setNeeded(name, extra = {}) {
   const clean = String(name || '').replace(/\s+/g, ' ').trim();
   if (norm(clean).length < 3) return { ok: false };
   return update((s) => {
-    const hadExcluded = s.excluded.some((p) => sameProgram(p.name, clean));
-    s.excluded = s.excluded.filter((p) => !sameProgram(p.name, clean));
-    let rec = s.needed.find((p) => sameProgram(p.name, clean));
+    const same = (p) => sameEntry(p, clean, extra.teacher);
+    const hadExcluded = s.excluded.some(same);
+    s.excluded = s.excluded.filter((p) => !same(p));
+    let rec = s.needed.find(same);
     if (!rec) {
       rec = { name: clean, norm: norm(clean), at: Date.now(), tab: null, lastNoTabAt: 0, previewed: {}, ...extra };
       s.needed.push(rec);
+    } else if (extra.teacher && !rec.teacher) {
+      rec.teacher = extra.teacher;
     }
     return { ok: true, name: clean, hadExcluded };
   });
@@ -199,4 +231,4 @@ function markTabAsked(gid, name) {
 // Tabs found for "needed" programs - merged into the tab list of report.js: loadConfig.
 const dynamicTabs = () => read().needed.filter((p) => p.tab && p.tab.gid).map((p) => ({ name: p.tab.name || p.name, gid: String(p.tab.gid) }));
 
-module.exports = { tabs, isTabAllowed, isTabKnown, addWhitelistTab, blockTab, markTabAsked, norm, read, update, sameProgram, isExcludedByRules, findExcluded, findNeeded, setExcluded, setNeeded, dynamicTabs, MIN_MATCH_LEN };
+module.exports = { isAciNumber, matchesSession, tabs, isTabAllowed, isTabKnown, addWhitelistTab, blockTab, markTabAsked, norm, read, update, sameProgram, isExcludedByRules, findExcluded, findNeeded, setExcluded, setNeeded, dynamicTabs, MIN_MATCH_LEN };

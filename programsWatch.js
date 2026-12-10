@@ -127,8 +127,8 @@ function programHostStatus(program) {
   const teacher = (program.teacher || '').toLowerCase();
   if (isExcludedProgramEvent(text, program.name)) return 'excluded';
   if (/ivanina|mcmichael|lashaw/.test(teacher) || (/\binna\b/.test(teacher) && /\bbill\b/.test(teacher))) return 'excluded';
-  if (rules.findExcluded(program.name)) return 'excluded';
-  if (rules.findNeeded(program.name)) return 'needed';
+  if (rules.findExcluded(program.name, program.teacher)) return 'excluded';
+  if (rules.findNeeded(program.name, program.teacher)) return 'needed';
   return 'unknown';
 }
 
@@ -186,7 +186,7 @@ async function checkForNewPrograms() {
     const id = String(p.sheetRow);
     if (status === 'unknown') {
       rules.update((st) => {
-        st.pending[id] = { name: p.name, abbrev: p.abbrev, dates: p.dates, at: Date.now() };
+        st.pending[id] = { name: p.name, abbrev: p.abbrev, teacher: p.teacher, dates: p.dates, at: Date.now() };
       });
     }
     return { text: buildProgramUpdateMessage(p, spreadsheetId, status), status, keyboard: status === 'unknown' ? programKeyboard(id) : null };

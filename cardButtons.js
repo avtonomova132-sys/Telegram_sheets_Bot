@@ -1093,19 +1093,14 @@ async function evaluateCoverage(bot, batchKey) {
     await sendToElena(bot, prefix + coveredDmText(cov.cards));
     const newest = batches.slice().sort((a, b) => b.sentAt - a.sentAt)[0];
     try {
-      const sent = await withRetry(() =>
-        bot.sendMessage(batch.chatId, COVERED_TEXT, { reply_to_message_id: newest.headerMessageId, allow_sending_without_reply: true })
-      );
-      const after = readJson({ messages: {}, batches: [] });
-      const b = (after.batches || []).find((x) => batchId(x) === batchId(newest));
-      if (b) {
-        b.coveredMessageId = sent.message_id;
-        writeJsonAtomic(after);
-      }
+      // Elena (2026-12-10): NOTHING goes to the group without her «да», the cheer included. Only the test
+      // group «Дебаты» still gets it directly.
+      if (batch.chatId === TEST_GROUP_ID) await postCheer(bot, batch.chatId, newest.headerMessageId, batchId(newest));
+      else await createCheerPreview(bot, newest);
     } catch (err) {
-      console.error(`[week-flow] не удалось написать в группу «все эфиры закрыты» (${batchKey}):`, err.message);
+      console.error(`[week-flow] «все эфиры закрыты» (${batchKey}):`, err.message);
     }
-    console.log(`[week-flow] ${batchKey}: все эфиры недели закрыты — написала Елене и в группу, напоминания отменены`);
+    console.log(`[week-flow] ${batchKey}: все эфиры недели закрыты — написала Елене (в группу только после её «да»), напоминания отменены`);
     return;
   }
 
@@ -1122,12 +1117,63 @@ async function evaluateCoverage(bot, batchKey) {
         b.tuesdayCancelledByCover = false;
       }
     }
+    // a cheer still waiting for «да» is no longer true
+    schedulerOf(store);
+    const lost = new Set(batches.map(batchId));
+    for (const p of Object.values(store.scheduler.pending)) {
+      if (p.kind === 'cheer' && p.status === 'pending' && lost.has(p.batchKey)) {
+        p.status = 'stale';
+        removeButtons(bot, p);
+      }
+    }
     writeJsonAtomic(store);
     const lines = cov.open.map((c) => cardSummaryHtml(c.record));
     stray.forEach(() => lines.push('⭕ ещё один свободный эфир без карточки — смотрите /check'));
     await sendToElena(bot, [`${prefix}🔓 <b>Эфир снова свободен:</b>`, '', lines.join('\n\n')].join('\n'));
     console.log(`[week-flow] ${batchKey}: эфир снова свободен — обычная схема возвращена`);
   }
+}
+
+// ---- The cheer «all sessions are covered» ----
+async function postCheer(bot, chatId, replyTo, batchKey) {
+  const sent = await withRetry(() => bot.sendMessage(chatId, COVERED_TEXT, { reply_to_message_id: replyTo, allow_sending_without_reply: true }));
+  const after = readJson({ messages: {}, batches: [] });
+  const b = (after.batches || []).find((x) => batchId(x) === batchKey);
+  if (b) {
+    b.coveredMessageId = sent.message_id;
+    writeJsonAtomic(after);
+  }
+}
+
+// A preview to Elena with «Отправить в группу / Не отправлять»; asked once, never nagged about.
+async function createCheerPreview(bot, batch, now = Date.now()) {
+  const elena = elenaChatId();
+  if (!elena) return;
+  const id = `h-${batchId(batch)}`;
+  const text = ['👆 Все эфиры недели закрыты. Отправить в группу «WorldView Productions» это сообщение?', '', COVERED_TEXT, '', HOW_TO_ANSWER].join('\n');
+  const control = await withRetry(() => bot.sendMessage(elena, text, { reply_markup: { inline_keyboard: controlKeyboard(id) } }));
+  updateScheduler((s) => {
+    s.pending[id] = {
+      id,
+      kind: 'cheer',
+      chatId: batch.chatId,
+      batchKey: batchId(batch),
+      replyTo: batch.headerMessageId,
+      controlMessageId: control.message_id,
+      createdAt: now,
+      nudgedAt: now,
+      expiresAt: now + 3 * DAY_MS,
+      status: 'pending',
+    };
+  });
+}
+
+async function sendApprovedCheer(bot, p) {
+  await postCheer(bot, p.chatId, p.replyTo, p.batchKey);
+  updateScheduler((s) => {
+    s.pending[p.id].status = 'sent';
+  });
+  await sendToElena(bot, '✅ «Все эфиры разобраны» отправлено в группу.');
 }
 
 // After a change to one card: re-evaluate the announce it belongs to.
@@ -2129,6 +2175,7 @@ async function confirmPending(bot, id, approve) {
   try {
     if (p.kind === 'announce') await sendApprovedAnnounce(bot, p, now);
     else if (p.kind === 'covered') await sendApprovedCovered(bot, p);
+    else if (p.kind === 'cheer') await sendApprovedCheer(bot, p);
     else if (p.kind === 'urgent') await sendApprovedUrgent(bot, p, now);
     else await sendApprovedReminder(bot, p, now);
   } catch (err) {
