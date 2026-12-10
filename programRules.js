@@ -199,7 +199,25 @@ function setNeeded(name, extra = {}) {
 // ---- белый список вкладок: API для report.js / бота ----
 const tabs = () => read().tabs;
 // Вкладка с этим gid в белом списке? Без gid (старые вызовы) — пропускаем, чтобы ничего не терять.
-const isTabAllowed = (gid) => gid === undefined || gid === null || tabs().whitelist.some((t) => String(t.gid) === String(gid));
+const isTabAllowed = (gid) =>
+  gid === undefined || gid === null || tabs().whitelist.some((t) => String(t.gid) === String(gid)) || approvedTabs().some((t) => t.gid === String(gid));
+
+// Вкладки, на которые Елена ответила «да, хосты нужны» (Елена, 2026-12-10): сама вкладка (вопрос «Новая
+// вкладка») или программа, чья вкладка уже найдена. Они идут и в Анонс, и в календарь /helpers.
+// Старые вкладки, не вошедшие в список (known, туда же попадает ответ «Нет»), так не включаются.
+function approvedTabs() {
+  const s = read();
+  const out = new Map();
+  for (const t of s.tabs.whitelist) {
+    const asked = s.tabs.asked[String(t.gid)];
+    if (asked && asked.answer === 'yes') out.set(String(t.gid), t.name);
+  }
+  for (const p of s.needed) {
+    const gid = p.tab && p.tab.gid ? String(p.tab.gid) : '';
+    if (gid && !Object.prototype.hasOwnProperty.call(s.tabs.known, gid)) out.set(gid, p.tab.name || p.name);
+  }
+  return [...out].map(([gid, name]) => ({ gid, name }));
+}
 const isTabKnown = (gid) => isTabAllowed(gid) || Object.prototype.hasOwnProperty.call(tabs().known, String(gid)) || Object.prototype.hasOwnProperty.call(tabs().asked, String(gid));
 
 function addWhitelistTab(gid, name) {
@@ -228,7 +246,10 @@ function markTabAsked(gid, name) {
   });
 }
 
-// Tabs found for "needed" programs - merged into the tab list of report.js: loadConfig.
-const dynamicTabs = () => read().needed.filter((p) => p.tab && p.tab.gid).map((p) => ({ name: p.tab.name || p.name, gid: String(p.tab.gid) }));
+// Tabs found for "needed" programs and tabs answered «да» - merged into the tab list of report.js: loadConfig.
+const dynamicTabs = () => [
+  ...read().needed.filter((p) => p.tab && p.tab.gid).map((p) => ({ name: p.tab.name || p.name, gid: String(p.tab.gid) })),
+  ...approvedTabs(),
+];
 
-module.exports = { isAciNumber, matchesSession, tabs, isTabAllowed, isTabKnown, addWhitelistTab, blockTab, markTabAsked, norm, read, update, sameProgram, isExcludedByRules, findExcluded, findNeeded, setExcluded, setNeeded, dynamicTabs, MIN_MATCH_LEN };
+module.exports = { approvedTabs, isAciNumber, matchesSession, tabs, isTabAllowed, isTabKnown, addWhitelistTab, blockTab, markTabAsked, norm, read, update, sameProgram, isExcludedByRules, findExcluded, findNeeded, setExcluded, setNeeded, dynamicTabs, MIN_MATCH_LEN };

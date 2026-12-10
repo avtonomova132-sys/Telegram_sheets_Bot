@@ -255,7 +255,7 @@ async function step(bot, now = Date.now(), { force = false } = {}) {
           const r = s.needed.find((x) => x.norm === p.norm);
           if (r) r.tab = tab;
         });
-        await tell(bot, `📑 Вкладка «${escapeHtml(tab.name)}» найдена в таблице — программа «${escapeHtml(p.name)}» подключена к проверке хостов.`);
+        await tell(bot, `📑 Вкладка «${escapeHtml(tab.name)}» найдена в таблице — программа «${escapeHtml(p.name)}» подключена к Анонсу и календарю помощников.`);
       }
     }
     if (!tab) {
@@ -458,6 +458,16 @@ async function newTabsStep(bot, now = Date.now()) {
   const todayUtcMidnight = Date.UTC(azToday.getUTCFullYear(), azToday.getUTCMonth(), azToday.getUTCDate());
   for (const tab of list) {
     if (rules.isTabKnown(tab.gid)) continue;
+    // На эту программу Елена уже ответила «нужны», а вкладка только появилась → подключаем без повторного вопроса.
+    const wanted = rules.read().needed.find((p) => !p.tab && !p.covered && [p.tabName, p.name].filter(Boolean).some((n) => rules.sameProgram(tab.name.trim(), n)));
+    if (wanted) {
+      rules.update((s) => {
+        const r = s.needed.find((x) => x.norm === wanted.norm && x.teacher === wanted.teacher);
+        if (r) r.tab = { name: tab.name.trim(), gid: String(tab.gid) };
+      });
+      await tell(bot, `📑 Вкладка «${escapeHtml(tab.name.trim())}» появилась в таблице — программа «${escapeHtml(wanted.name)}» подключена к Анонсу и календарю помощников.`);
+      continue;
+    }
     let free = [];
     try {
       const res = await fetchWithTimeout(csvUrl(config.spreadsheetId, tab.gid), 25000);
@@ -493,7 +503,7 @@ async function onTabCallback(bot, query) {
   if (query.message) {
     await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: query.message.chat.id, message_id: query.message.message_id }).catch(() => {});
   }
-  await tell(bot, action === 'yes' ? `✅ Вкладка «${escapeHtml(name)}» добавлена в белый список: её эфиры теперь входят в Анонс, напоминания, сводки и «за 24 ч». Список: /programs` : `🚫 Вкладку «${escapeHtml(name)}» не учитываю и больше про неё не спрашиваю.`);
+  await tell(bot, action === 'yes' ? `✅ Вкладка «${escapeHtml(name)}» добавлена в белый список: её эфиры теперь входят в Анонс, напоминания, сводки, «за 24 ч» и календарь помощников. Список: /programs` : `🚫 Вкладку «${escapeHtml(name)}» не учитываю и больше про неё не спрашиваю.`);
   return true;
 }
 

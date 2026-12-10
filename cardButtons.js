@@ -1055,6 +1055,7 @@ function freeWithoutCardNow(store, chatId, mondayIso, now) {
 // Compares the week's sessions with what was last told, and acts on the CHANGE
 // only (so each transition happens once). Call inside the serial queue.
 async function evaluateCoverage(bot, batchKey) {
+  const cheerFrom = autoCheerFrom(); // before the store is read: it may write to it
   const store = readJson({ messages: {}, batches: [] });
   const batch = (store.batches || []).find((b) => batchId(b) === batchKey);
   const now = Date.now();
@@ -1093,14 +1094,15 @@ async function evaluateCoverage(bot, batchKey) {
     await sendToElena(bot, prefix + coveredDmText(cov.cards));
     const newest = batches.slice().sort((a, b) => b.sentAt - a.sentAt)[0];
     try {
-      // Elena (2026-12-10): NOTHING goes to the group without her «да», the cheer included. Only the test
-      // group «Дебаты» still gets it directly.
-      if (batch.chatId === TEST_GROUP_ID) await postCheer(bot, batch.chatId, newest.headerMessageId, batchId(newest));
+      // Elena (2026-12-10): the cheer goes to the group by itself — the ONLY message that does so without
+      // her «да». Right after the deploy that brought this back (autoCheerFrom) she is still asked.
+      if (batch.chatId === TEST_GROUP_ID || now >= cheerFrom) await postCheer(bot, batch.chatId, newest.headerMessageId, batchId(newest));
       else await createCheerPreview(bot, newest);
     } catch (err) {
       console.error(`[week-flow] «все эфиры закрыты» (${batchKey}):`, err.message);
+      await sendToElena(bot, `${prefix}⚠️ Не получилось отправить в группу «Все эфиры разобраны»: ${escapeHtml(err.message)}`);
     }
-    console.log(`[week-flow] ${batchKey}: все эфиры недели закрыты — написала Елене (в группу только после её «да»), напоминания отменены`);
+    console.log(`[week-flow] ${batchKey}: все эфиры недели закрыты — написала Елене, напоминания отменены`);
     return;
   }
 
@@ -1135,6 +1137,19 @@ async function evaluateCoverage(bot, batchKey) {
 }
 
 // ---- The cheer «all sessions are covered» ----
+// Nothing may reach the group while the deploy is going on: the moment from which the cheer is sent by itself
+// is set once, 20 minutes after the first start of this version (a full sheet sync fits in), and stored.
+const AUTO_CHEER_DELAY_MS = 20 * 60 * 1000;
+function autoCheerFrom(now = Date.now()) {
+  const saved = readJson({ messages: {}, batches: [] }).scheduler?.autoCheerFrom;
+  if (saved) return saved;
+  const from = now + AUTO_CHEER_DELAY_MS;
+  updateScheduler((s) => {
+    s.autoCheerFrom = from;
+  });
+  return from;
+}
+
 async function postCheer(bot, chatId, replyTo, batchKey) {
   const sent = await withRetry(() => bot.sendMessage(chatId, COVERED_TEXT, { reply_to_message_id: replyTo, allow_sending_without_reply: true }));
   const after = readJson({ messages: {}, batches: [] });
@@ -1267,6 +1282,7 @@ async function runTuesdayPreview(bot, now = Date.now()) {
 // The periodic tick (every 5 minutes, from checkAndSendAnnounceReminders):
 // catches changes that came from the sheet and fires the Tuesday check.
 async function weekFlowTick(bot, now) {
+  autoCheerFrom();
   const batches = (readJson({ messages: {}, batches: [] }).batches || []).filter((b) => isLiveBatch(b, now));
   for (const b of batches) {
     const key = batchId(b);

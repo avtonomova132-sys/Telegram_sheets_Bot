@@ -10,7 +10,11 @@ function loadConfig() {
   // Tabs of programs Elena marked "hosts needed" (programRules.js) once the tab was found.
   try {
     const have = new Set(config.tabs.map((t) => String(t.gid)));
-    for (const t of require('./programRules').dynamicTabs()) if (!have.has(t.gid)) config.tabs.push(t);
+    for (const t of require('./programRules').dynamicTabs()) {
+      if (have.has(t.gid)) continue;
+      have.add(t.gid);
+      config.tabs.push(t);
+    }
   } catch {
     /* rules file unreadable - static tabs only */
   }

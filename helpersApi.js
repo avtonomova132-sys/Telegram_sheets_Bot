@@ -7,8 +7,9 @@ const path = require('path');
 const report = require('./report');
 
 // ---- WHITELIST of tabs for the /helpers page (Elena, 2026-11-11) ----
-// ONE array, edit it here. Only sessions of these tabs / programs are shown on the page. It is NOT applied to
-// the Announce or any other bot logic (those use programRules.js: tabs.whitelist).
+// The permanent base list. On top of it the page shows every tab Elena answered «да, хосты нужны» to
+// (programRules.js: approvedTabs, 2026-12-10) — a new program needs no change here. The base list is NOT applied
+// to the Announce or any other bot logic (those use programRules.js: tabs.whitelist).
 // Names are compared without case, spaces and punctuation; «&» = «and»; «Ven.» = «Venerable» = «V.» are the same
 // word; a small difference in spelling is allowed (edit distance <= 2).
 const HELPERS_TABS = [
@@ -160,17 +161,25 @@ async function load() {
   const realByGid = new Map(real.map((t) => [t.gid, t.name]));
   const configTabs = report.loadConfig().tabs;
   const configGids = new Set(configTabs.map((t) => String(t.gid)));
+  // tabs Elena answered «да» to (already part of configTabs, so they are read)
+  let approved = [];
+  try {
+    approved = require('./programRules').approvedTabs();
+  } catch {
+    /* rules unreadable: base list only */
+  }
+  const approvedGids = new Set(approved.map((t) => t.gid));
   // whitelisted tabs of the sheet that the bot does not read by itself (e.g. a tab it has no config for) are read too
   const extraTabs = real.filter((t) => !configGids.has(t.gid) && matchStrict(t.name)).map((t) => ({ name: t.name, gid: t.gid }));
   const { events, failedTabs } = await report.collectWeekEvents(ALL_TIME, { withRoles: true, extraTabs });
 
   const allowed = (e) => {
     const realName = realByGid.get(e.tabGid);
-    return Boolean((realName && matchStrict(realName)) || matchLenient(e.sheetTab) || matchLenient(e.tabName));
+    return Boolean(approvedGids.has(e.tabGid) || (realName && matchStrict(realName)) || matchLenient(e.sheetTab) || matchLenient(e.tabName));
   };
   const shown = events
     .filter((e) => e.title && allowed(e)) // rows without a title are not shown
-    .map((e) => ({ ...e, realTab: realByGid.get(e.tabGid) || '' }));
+    .map((e) => ({ ...e, realTab: realByGid.get(e.tabGid) || (approvedGids.has(e.tabGid) ? e.sheetTab : '') }));
   const list = shown.map(toJson);
   const countries = [...new Set(list.flatMap((e) => Object.keys(e.countries)))].sort();
 
@@ -179,7 +188,7 @@ async function load() {
     const name = String(f).split(':')[0];
     const cfg = configTabs.find((t) => t.name === name);
     const realName = cfg && realByGid.get(String(cfg.gid));
-    return Boolean(matchLenient(name) || (realName && matchStrict(realName)));
+    return Boolean(matchLenient(name) || (realName && matchStrict(realName)) || (cfg && approvedGids.has(String(cfg.gid))));
   });
 
   // info only: tabs of the sheet that are neither in the whitelist nor in the exclusions nor already known to the bot
@@ -198,7 +207,8 @@ async function load() {
     if (tabs.length) matched.push({ entry: t.name, tab: tabs.join(' / ') });
     else missing.push(t.name);
   });
-  return { events: list, failedTabs: failedOk, countries, newTabs, whitelist: { realTabsRead: real.length > 0, matched, missing } };
+  const approvedNames = approved.map((t) => realByGid.get(t.gid) || t.name);
+  return { events: list, failedTabs: failedOk, countries, newTabs, whitelist: { realTabsRead: real.length > 0, matched, missing, approved: approvedNames } };
 }
 
 async function getData(now = Date.now()) {
