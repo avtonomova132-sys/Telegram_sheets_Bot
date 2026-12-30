@@ -220,6 +220,10 @@ const bot = new TelegramBot(token, {
   },
 });
 require('./ozonMsg').installMarker(bot); // 🛍️ первой строкой во всех личных сообщениях про Озон
+// Елена, 30.12.2026: все озоновские рассылки бота выключены (задачи теперь из таблицы Алины).
+// Команды по запросу работают. Вернуть рассылки: OZON_NOTIFY=1 в Railway.
+const OZON_NOTIFY = process.env.OZON_NOTIFY === '1';
+const ozonCron = (expr, fn) => { if (OZON_NOTIFY) cron.schedule(expr, fn); };
 const openai = openaiKey ? new OpenAI({ apiKey: openaiKey, maxRetries: 0, timeout: 60000 }) : null;
 
 // /приход: фото накладной → xlsx остатков для Ozon (prihod/flow.js)
@@ -1168,7 +1172,7 @@ async function checkActionsPeriodic() {
   }
 }
 
-cron.schedule('*/5 * * * *', checkActionsPeriodic);
+ozonCron('*/5 * * * *', checkActionsPeriodic);
 
 // ===== Контрольные точки (controlPoints.js) + разбор «Детализации начислений» =====
 const controlPoints = require('./controlPoints');
@@ -1189,7 +1193,7 @@ async function checkControlPoints() {
     console.error('[control] ошибка:', err.message);
   }
 }
-cron.schedule('*/5 * * * *', checkControlPoints);
+ozonCron('*/5 * * * *', checkControlPoints);
 
 bot.onText(/^\/контроль(?:@\S+)?$/, (msg) => {
   if (!isTrustedUser(msg.chat.id)) return;
@@ -1227,7 +1231,7 @@ async function handleAccrualsDocument(chatId, document) {
 // ===== Письма Ozon от Google Apps Script (ozonMail.js) =====
 // POST /ozon-mail (X-Secret = OZON_MAIL_SECRET) → классификация → алерт Елене.
 const ozonMail = require('./ozonMail');
-if (myChatId) ozonMail.register(app, { bot, chatId: myChatId });
+if (myChatId) ozonMail.register(app, { bot, chatId: myChatId, enabled: OZON_NOTIFY });
 
 const isOwnerPrivate = (msg) => msg.chat.type === 'private' && myChatId && String(msg.chat.id) === String(myChatId);
 
@@ -1246,7 +1250,7 @@ async function checkOzonReminders() {
     console.error('[ozon-reminders] ошибка:', err.message);
   }
 }
-cron.schedule('*/5 * * * *', checkOzonReminders);
+ozonCron('*/5 * * * *', checkOzonReminders);
 bot.onText(/^\/напомнить_озон(?:@\S+)?(?:\s+([\s\S]*))?$/, (msg, m) => {
   if (!isOwnerPrivate(msg)) return;
   if (!m[1] || !m[1].trim()) { bot.sendMessage(msg.chat.id, ozonReminders.list()); return; }
@@ -1280,7 +1284,7 @@ async function checkTasksSheet() {
     tasksSheet.patchState({ lastErrorAt: Date.now() });
   } finally { tasksSheetRunning = false; }
 }
-cron.schedule('*/5 * * * *', checkTasksSheet);
+ozonCron('*/5 * * * *', checkTasksSheet);
 bot.onText(/^\/(задания|tasks)(?:@\S+)?$/i, async (msg) => {
   if (!isOwnerPrivate(msg)) return;
   if (tasksSheetRunning) { await bot.sendMessage(msg.chat.id, '🛍️📋 Проверка уже идёт, секунду…'); return; }
@@ -1305,7 +1309,7 @@ bot.onText(/^\/почта_скрипт(?:@\S+)?$/, async (msg) => {
 });
 
 // Понедельник 10:00 по Бали — напоминание про «Детализацию начислений».
-cron.schedule('*/5 * * * *', async () => {
+ozonCron('*/5 * * * *', async () => {
   if (!myChatId) return;
   try {
     const today = baliDateString();
@@ -1375,7 +1379,7 @@ async function checkFeesPeriodic() {
   }
 }
 
-cron.schedule('*/5 * * * *', checkFeesPeriodic);
+ozonCron('*/5 * * * *', checkFeesPeriodic);
 
 
 // /озон_знаю — какие виды списаний бот не считает новыми (feesKnown.js): без аргументов — список,
@@ -1458,7 +1462,7 @@ async function checkReturnsWeekly() {
   }
 }
 
-cron.schedule('*/5 * * * *', checkReturnsWeekly);
+ozonCron('*/5 * * * *', checkReturnsWeekly);
 
 // По команде — полная картина на сегодня; «уже сообщали» не трогает.
 bot.onText(/^\/(возвраты_контроль|returns_check)(?:@\w+)?$/i, async (msg) => {
@@ -1539,7 +1543,7 @@ async function checkDisputesPeriodic() {
   }
 }
 
-cron.schedule('*/5 * * * *', checkDisputesPeriodic);
+ozonCron('*/5 * * * *', checkDisputesPeriodic);
 
 // По команде — вся картина сейчас; «уже сообщали» не трогает.
 bot.onText(/^\/(споры_проверка|disputes_check)(?:@\w+)?$/i, async (msg) => {
@@ -1960,7 +1964,7 @@ async function checkAndRunNomenclature() {
   }
 }
 
-cron.schedule('*/5 * * * *', checkAndRunNomenclature);
+ozonCron('*/5 * * * *', checkAndRunNomenclature);
 
 bot.onText(/^\/(номенклатура|nomenclature)(?:@\S+)?$/, async (msg) => {
   if (!isTrustedUser(msg.chat.id)) return;
@@ -2086,7 +2090,7 @@ async function checkAndRunFbo() {
   }
 }
 
-cron.schedule('*/5 * * * *', checkAndRunFbo);
+ozonCron('*/5 * * * *', checkAndRunFbo);
 
 // ---- «Скоро станет платным» (платное размещение FBO) ----
 // Два отчёта Озона через API (ключ только на чтение): по товарам (что платно сейчас,
@@ -2126,7 +2130,7 @@ async function checkAndRunPlacement() {
     }
   }
 }
-cron.schedule('*/5 * * * *', checkAndRunPlacement);
+ozonCron('*/5 * * * *', checkAndRunPlacement);
 
 // Тест/ручной запуск: показывает сообщение по текущим данным, расписание не трогает.
 bot.onText(/^\/(?:fbo_размещение|fbo_placement)(?:@\S+)?$/i, async (msg) => {
@@ -2276,7 +2280,7 @@ async function checkAndRunMargin() {
   }
 }
 
-cron.schedule('*/5 * * * *', checkAndRunMargin);
+ozonCron('*/5 * * * *', checkAndRunMargin);
 
 // Ручная проверка: картина «сейчас» (не трогает каскад-состояние).
 bot.onText(/^\/маржа(?:@\S+)?$/i, async (msg) => {
@@ -4279,7 +4283,7 @@ bot.on('callback_query', async (query) => {
   }
 });
 
-require('./ozon-form').init(bot);
+require('./ozon-form').init(bot, { quiet: !OZON_NOTIFY });
 
 bot.on('polling_error', (err) => {
   console.error('Ошибка polling:', err.message);

@@ -115,7 +115,7 @@ function secretOk(given, expected) {
 }
 
 // opts: { bot, chatId, classify? } — classify подменяется в тестах.
-function createHandler({ bot, chatId, classify: classifyFn = classify }) {
+function createHandler({ bot, chatId, classify: classifyFn = classify, enabled = true }) {
   const inFlight = new Set();
 
   async function reportError(what, err) {
@@ -129,6 +129,8 @@ function createHandler({ bot, chatId, classify: classifyFn = classify }) {
   return async function handle(req, res) {
     const expected = process.env.OZON_MAIL_SECRET;
     if (!expected || !secretOk(req.get('X-Secret'), expected)) return res.status(401).json({ ok: false });
+    // Рассылки выключены: письмо принимаем (скрипт не повторит), не разбираем и не пишем.
+    if (!enabled) return res.json({ ok: true, ignored: true });
     const b = req.body || {};
     const id = String(b.id || '').trim();
     if (!id) return res.status(400).json({ ok: false, error: 'no id' });

@@ -93,8 +93,8 @@ async function submit() {
   return { ok: true, code: res.status };
 }
 
-function init(bot) {
-  const say = (chatId, text) => chatId && bot.sendMessage(chatId, text).catch((e) => console.error('[ozon-form] sendMessage:', e.message));
+function init(bot, { quiet = false } = {}) {
+  const say = (chatId, text) => !quiet && chatId && bot.sendMessage(chatId, text).catch((e) => console.error('[ozon-form] sendMessage:', e.message));
   const envChat = () => process.env.OZON_FORM_CHAT_ID || null;
   const target = (s) => s.chatId || envChat();
 
